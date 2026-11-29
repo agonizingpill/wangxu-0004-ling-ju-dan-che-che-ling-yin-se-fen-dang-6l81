@@ -35,6 +35,16 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 ## 模型与运行栈
 
-`backend/domain/kmeans_model.py` 对参考数据做 z-score 标准化，再以固定种子 117 运行三簇 K-means。按照簇中心基频由低到高定档。生产铃只用于推断，结果包括到中心的标准化欧氏距离。双位漏测、声压衰减不在 4–34 dB、位置间基频差大于 80 Hz 时无法封批。配盒另限制基频差 180 Hz、延音差 90 ms 和各自距中心 1.25。工作流只用于合成示例。
+`backend/domain/kmeans_model.py` 把**拟合**与**推断**拆开：`fit_model` 仅对参考数据做 z-score 标准化，再以固定种子 117 运行三簇 K-means，产出可 JSON 持久化的模型产物（标准化均值/方差、标准化簇中心、簇号到档号的映射）；`classify_with_artifact` 读取已存模型对生产铃推断，按最近簇中心给档并给出标准化欧氏距离，不再重复拟合。按照簇中心基频由低到高定档。
+
+### 共享拟合、撤单与中断恢复
+
+- **同一参考批只开一份拟合单**。多张分档单（`tone_runs`）同时提交到同一参考批时，只创建一条拟合单（`tone_fits`）和一个拟合任务，拟合完成后模型存入 `tone_models`，并为每张仍在等档的单各排一个推断任务。
+- **模型存好即复用**。拟合完成后才提交的分档单直接引用已有模型编号排推断任务，不会二次拟合；接口返回的每张单都带 `model_id`。
+- **出档前可撤单**。`POST /tone-runs/{id}/withdraw` 仅在单仍为 `waiting` 时允许；撤单抢在出档前办成，该批不产生任何档号，也不写 `tone_grades`。已出档的单撤单返回 409。
+- **中断恢复**。任务执行期间置为 `running`；worker 启动时把残留的 `running` 任务重新排队，并为“模型已存好但缺少在办推断任务”的等档单补建任务，用同一份模型补办。
+- **按单查询**。`GET /tone-runs/{id}` 返回办理状态（`waiting/cancelled/graded/failed`）、档号（`tone_grades.band`）、模型编号及拟合/推断任务状态；`GET /tone-models` 与 `GET /tone-models/{id}` 查模型清单与产物。
+
+双位漏测、声压衰减不在 4–34 dB、位置间基频差大于 80 Hz 时无法封批。配盒另限制基频差 180 Hz、延音差 90 ms 和各自距中心 1.25。工作流只用于合成示例。
 
 Nginx、FastAPI、Python worker、PostgreSQL 与 Redis 运行于 5 个 Compose 服务。API 直连端口 19423。PostgreSQL 端口 17923。业务 SQL 位于 `backend/migrations`，路由及模型位于 `backend/domain`，共用认证和 worker 位于 `backend/core`。本地 Python 3.11 可安装 `backend/requirements.txt`，由 backend 目录以 `uvicorn main:app` 启动，运行时需提供 DATABASE_URL、REDIS_URL、PROJECT_ID、JWT_SECRET。关闭栈可运行 `docker compose down`。使用 MIT 许可证。
